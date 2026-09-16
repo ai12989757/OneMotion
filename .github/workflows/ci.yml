@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch OneAnimData headers
+        run: git clone --depth 1 https://github.com/ai12989757/OneAnimData.git build/OneAnimData
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build/cmake
+          -DCMAKE_BUILD_TYPE=Release
+          -DONEMOTION_BUILD_TESTS=ON
+          -DONEMOTION_BUILD_ANIMDATA_ADAPTER=ON
+          -DONEMOTION_ONEANIMDATA_DIR=${{ github.workspace }}/build/OneAnimData
+
+      - name: Build
+        run: cmake --build build/cmake --config Release
+
+      - name: Test
+        run: ctest --test-dir build/cmake -C Release --output-on-failure
