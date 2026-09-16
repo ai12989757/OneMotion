@@ -35,27 +35,22 @@ See [the architecture and development document](Docs/OneMotion架构与开发文
 
 ## Build
 
-With CMake:
+OneMotion uses the same direct Visual Studio build flow as OneGUI. The script locates
+the installed Visual C++ toolchain, configures its x64 environment, invokes `cl.exe`
+directly and runs the tests. CMake is not required or supported.
 
-```powershell
-cmake -S . -B build -DONEMOTION_BUILD_TESTS=ON
-cmake --build build --config Debug
-ctest --test-dir build -C Debug --output-on-failure
+```bat
+build.bat Debug
+build.bat Release
+build.bat Asan
 ```
 
-On Windows without CMake on `PATH`:
+Build products are written to `build\<Configuration>`. To also compile and test the
+optional OneAnimData adapter, pass the directory containing `one_anim_data.h`:
 
-```powershell
-.\build.ps1
+```bat
+build.bat Debug D:\path\to\OneAnimData
 ```
-
-To compile the optional OneAnimData adapter in the direct Windows test build:
-
-```powershell
-.\build.ps1 -OneAnimDataDir D:\path\to\OneAnimData
-```
-
-For CMake, enable `ONEMOTION_BUILD_ANIMDATA_ADAPTER` and set `ONEMOTION_ONEANIMDATA_DIR` to the directory containing `one_anim_data.h`.
 
 ## Minimal state-machine flow
 

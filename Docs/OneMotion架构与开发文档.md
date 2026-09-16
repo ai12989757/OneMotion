@@ -989,7 +989,7 @@ Snapshot + 输入日志应能在无 OneGUI/OneEngine 的测试程序中重放状
 | `OneMotion::Mixer` | 已完成：Contribution、Layer、BlendProfile 数据模型、Blend/Channel/Interrupt Registry 和基础内建算法 |
 | `OneMotion::Controller` | 已完成：State Binding、TransitionSpec、CrossFade、ContinueFromCurrent、Reverse、Queue 和完成生命周期 |
 | `OneMotion::AnimDataAdapter` | 已完成可选 target：Target/Channel 映射、时间换算、Step/Linear 转换和降级诊断 |
-| 构建与发布 | 已完成：CMake 分 target、安装导出、包消费测试和无 CMake 的 Windows 构建脚本 |
+| 构建与发布 | 已完成：与 OneGUI 一致的 Visual Studio 直接构建，由 `build.bat` 定位 VS 并调用 `cl.exe`，不依赖 CMake |
 | 扩展性验收 | 已完成：自定义 Condition、MotionNode、Blend Policy、ValueType 和 Channel Algorithm 测试 |
 
 v0.1 有意保留的限制：

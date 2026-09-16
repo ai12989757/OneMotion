@@ -7,22 +7,11 @@ on:
 
 jobs:
   build:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
 
     steps:
       - uses: actions/checkout@v5
 
-      - name: Configure
-        run: >-
-          cmake -S . -B build/cmake
-          -DCMAKE_BUILD_TYPE=Release
-          -DONEMOTION_BUILD_TESTS=ON
-
-      - name: Build
-        run: cmake --build build/cmake --config Release
-
-      - name: Test
-        run: ctest --test-dir build/cmake -C Release --output-on-failure
+      - name: Build and test with Visual Studio
+        shell: cmd
+        run: build.bat Release
