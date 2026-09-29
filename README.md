@@ -35,9 +35,25 @@ See [the architecture and development document](Docs/OneMotion架构与开发文
 
 ## Build
 
-OneMotion uses the same direct Visual Studio build flow as OneGUI. The script locates
-the installed Visual C++ toolchain, configures its x64 environment, invokes `cl.exe`
-directly and runs the tests. CMake is not required or supported.
+OneMotion supports CMake 3.24+ for standalone builds and host integration. Targets
+listed above are real linkable libraries with transitive dependencies:
+
+```cmake
+add_subdirectory(Lib/OneMotion)
+target_link_libraries(my_host PRIVATE OneMotion::Controller)
+```
+
+Standalone build and tests:
+
+```bat
+cmake -S . -B build/cmake
+cmake --build build/cmake --config Debug
+ctest --test-dir build/cmake -C Debug --output-on-failure
+```
+
+Tests default to enabled for standalone builds and disabled when embedded.
+Set `ONEMOTION_ANIMDATA_DIR` to enable the optional adapter. The original direct
+Visual Studio script remains available; it discovers the x64 toolchain and runs tests:
 
 ```bat
 build.bat Debug
