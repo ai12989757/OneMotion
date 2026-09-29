@@ -33,7 +33,7 @@ struct Marker {
 
 struct Clip {
     double durationSeconds = 0.0;
-    std::uint32_t iterations = 1;
+    std::uint32_t iterations = 1; // zero means unbounded playback
     PlaybackDirection direction = PlaybackDirection::Forward;
     double playbackRate = 1.0;
     std::vector<ScalarTrack> tracks;

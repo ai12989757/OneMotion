@@ -77,3 +77,5 @@ build.bat Debug D:\path\to\OneAnimData
 5. Consume transition records and opaque actions, or pass them to `MotionController`.
 
 All runtime string lookup, document migration and host object resolution should happen outside the per-frame hot path.
+
+Clip iterations=0 plays indefinitely. Forward, reverse and alternate direction use a floating-point remainder in real time; phase evaluation does not convert unbounded cycle counts to integers. Compilation rejects a duration/rate pair whose positive period cannot be represented. Sampling requires finite timestamps. Finite alternate playback finishes at the endpoint of its final iteration.

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 
 namespace OneMotion {
 namespace {
@@ -36,17 +38,22 @@ public:
 private:
     std::pair<double, bool> localTime(double input) const
     {
+        if (!std::isfinite(input)) throw std::invalid_argument("Motion sample time must be finite");
         if (_clip.durationSeconds <= 0.0) return {0.0, true};
-        const double scaled = std::max(0.0, input) * _clip.playbackRate;
-        const double cycle = scaled / _clip.durationSeconds;
+        const double elapsed = std::max(0.0, input);
+        const double period = _clip.durationSeconds / _clip.playbackRate;
+        const double cycle = elapsed / period;
         const bool complete = _clip.iterations != 0 && cycle >= _clip.iterations;
-        std::uint64_t iteration = complete
-            ? static_cast<std::uint64_t>(_clip.iterations - 1)
-            : static_cast<std::uint64_t>(std::floor(cycle));
+        // Remainders preserve phase without converting unbounded cycle counts
+        // to integers or overflowing elapsed*rate. A two-period remainder also
+        // supplies alternate parity for long-running and very short clips.
         double local = complete ? _clip.durationSeconds
-                                : (cycle - std::floor(cycle)) * _clip.durationSeconds;
+                                : (std::fmod(elapsed, period) / period) * _clip.durationSeconds;
+        const bool odd = complete ? ((_clip.iterations - 1u) & 1u) != 0u :
+            period <= std::numeric_limits<double>::max() / 2.0
+                ? std::fmod(elapsed, period * 2.0) >= period : elapsed >= period;
         bool reverse = _clip.direction == PlaybackDirection::Reverse;
-        if (_clip.direction == PlaybackDirection::Alternate && (iteration & 1u)) reverse = true;
+        if (_clip.direction == PlaybackDirection::Alternate && odd) reverse = true;
         if (reverse) local = _clip.durationSeconds - local;
         return {std::clamp(local, 0.0, _clip.durationSeconds), complete};
     }
@@ -97,6 +104,13 @@ AnimationCompileResult compileClip(Clip clip)
         error("animation.invalid_duration", "clip duration must be finite and non-negative");
     if (!std::isfinite(clip.playbackRate) || clip.playbackRate <= 0.0)
         error("animation.invalid_playback_rate", "playback rate must be finite and positive");
+    if (std::isfinite(clip.durationSeconds) && clip.durationSeconds>0 && std::isfinite(clip.playbackRate) && clip.playbackRate>0) {
+        const double period=clip.durationSeconds/clip.playbackRate;
+        if (!std::isfinite(period) || period<=0)
+            error("animation.unrepresentable_period", "duration / playback rate must be a representable positive period");
+    }
+    if (clip.direction!=PlaybackDirection::Forward && clip.direction!=PlaybackDirection::Reverse && clip.direction!=PlaybackDirection::Alternate)
+        error("animation.invalid_direction", "unknown playback direction");
     if (clip.tracks.empty())
         error("animation.no_tracks", "clip must contain at least one track");
 

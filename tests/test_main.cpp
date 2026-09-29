@@ -5,6 +5,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <limits>
 
 namespace {
 
@@ -187,6 +188,30 @@ void testAnimation()
     CHECK(sampled.samples.size() == 1);
     CHECK(near(*asScalar(sampled.samples.front().value), 5.0));
     CHECK(sampled.markerEvents.size() == 1 && sampled.markerEvents.front().event == Middle);
+    Clip looping;
+    looping.durationSeconds=1; looping.iterations=0; looping.direction=PlaybackDirection::Alternate;
+    ScalarTrack repeated;
+    repeated.target=makeId<TargetId>("target.loop"); repeated.channel=makeId<ChannelId>("channel.loop");
+    repeated.keys={{0,0},{1,10}}; looping.tracks.push_back(repeated);
+    auto infinite=compileClip(looping);
+    CHECK(infinite.success());
+    auto at=infinite.node->sample({1.5,1.0});
+    CHECK(!at.complete && near(*asScalar(at.samples.front().value),5.0));
+    at=infinite.node->sample({2.0,1.5});
+    CHECK(!at.complete && near(*asScalar(at.samples.front().value),0.0));
+    at=infinite.node->sample({1e100,0});
+    CHECK(!at.complete && std::isfinite(*asScalar(at.samples.front().value)));
+    looping.iterations=2;
+    auto finite=compileClip(looping);
+    at=finite.node->sample({2.0,0});
+    CHECK(at.complete && near(*asScalar(at.samples.front().value),0.0));
+    looping.durationSeconds=1e-300; looping.iterations=0; looping.tracks.front().keys.back().timeSeconds=1e-300;
+    auto shortPeriod=compileClip(looping);
+    CHECK(shortPeriod.success());
+    at=shortPeriod.node->sample({1e100,0});
+    CHECK(!at.complete && std::isfinite(*asScalar(at.samples.front().value)));
+    looping.playbackRate=std::numeric_limits<double>::max();
+    CHECK(!compileClip(looping).success());
 }
 
 struct Vec2 {
