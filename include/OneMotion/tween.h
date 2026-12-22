@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 namespace OneMotion {
@@ -69,10 +70,18 @@ public:
 
     // Interior poses use normalized time. Reversed paths still take the
     // actual start and destination in playback order, including on retarget.
-    struct Waypoint { double at; T value; };
+    struct Waypoint {
+        double at;
+        T value;
+        // Curve from this pose to the next, in forward path order.
+        std::optional<Easing> outgoing{};
+    };
     struct Path {
         std::vector<Waypoint> via;
         bool reversed = false;
+        // Optional logical destination for asymmetric transitions. Unlike
+        // reversed, this only selects whether an interruption retraces.
+        std::optional<bool> towardEnd{};
     };
 
     explicit Tween(T initial = {}, Interpolate interpolate = {})
@@ -123,6 +132,8 @@ public:
         for (const auto& key : path.via) {
             if (!(key.at > previous && key.at < 1))
                 throw std::invalid_argument("Tween waypoints must be strictly increasing inside (0, 1)");
+            if (key.outgoing && !key.outgoing->valid())
+                throw std::invalid_argument("Invalid tween waypoint easing");
             previous = key.at;
         }
         if (running() && policy != InterruptDecision::Replace) {
@@ -131,9 +142,14 @@ public:
                 _queue.push_back({std::move(to), timing, std::move(path)});
                 return;
             }
-            if constexpr (requires { to == _from; }) {
-                if (running() && policy == InterruptDecision::Reverse && timing.durationSeconds > 0 &&
-                    to == (_backward ? _to : _from)) {
+            if (running() && policy == InterruptDecision::Reverse && timing.durationSeconds > 0) {
+                bool retrace = false;
+                if (path.towardEnd && _path.towardEnd) {
+                    const bool destination = _backward ? !*_path.towardEnd : *_path.towardEnd;
+                    retrace = *path.towardEnd != destination;
+                } else if constexpr (requires { to == _from; })
+                    retrace = to == (_backward ? _to : _from);
+                if (retrace) {
                     reverse(now);
                     return;
                 }
@@ -178,8 +194,9 @@ public:
                 _position = _backward ? _position - elapsed : _position + elapsed;
                 _start = now;
                 const double progress = static_cast<double>(_position) / static_cast<double>(_duration);
-                _current = _sample_path(progress);
-                _next = _add(now, std::min<Tick>(16, remaining - elapsed));
+                Tick delay = std::min<Tick>(16, remaining - elapsed);
+                _current = _sample_path(progress, delay);
+                _next = _add(now, delay);
                 break;
             }
             _current = target();
@@ -196,20 +213,34 @@ public:
 private:
     struct Request { T to; Timing timing; Path path; };
 
-    T _sample_path(double progress)
+    T _sample_path(double progress, Tick& delay)
     {
         const auto& keys = _path.via;
         if (keys.empty() && !_path.reversed) return _interpolate(_from, _to, _curve.sample(progress));
         const double t = _path.reversed ? 1 - progress : progress;
         const auto next = std::lower_bound(keys.begin(), keys.end(), t,
             [](const Waypoint& key, double time) { return key.at < time; });
+        // Short poses must be observable even between two regular frames.
+        if (!keys.empty()) {
+            const bool decreasing = _path.reversed != _backward;
+            auto boundary = next;
+            if (!decreasing && boundary != keys.end() && boundary->at == t) ++boundary;
+            if (decreasing && boundary != keys.end() && boundary->at == t) {
+                delay = 1;
+            } else if (decreasing ? boundary != keys.begin() : boundary != keys.end()) {
+                const double key = decreasing ? (boundary - 1)->at : boundary->at;
+                const double ticks = std::abs(key - t) * static_cast<double>(_duration);
+                if (ticks < delay) delay = std::max<Tick>(1, static_cast<Tick>(std::ceil(ticks)));
+            }
+        }
         const auto& first = _path.reversed ? _to : _from;
         const auto& last = _path.reversed ? _from : _to;
         const auto& a = next == keys.begin() ? first : (next - 1)->value;
         const auto& b = next == keys.end() ? last : next->value;
         const double left = next == keys.begin() ? 0 : (next - 1)->at;
         const double right = next == keys.end() ? 1 : next->at;
-        return _interpolate(a, b, _curve.sample((t - left) / (right - left)));
+        const auto& easing = next != keys.begin() && (next - 1)->outgoing ? *(next - 1)->outgoing : _curve;
+        return _interpolate(a, b, easing.sample((t - left) / (right - left)));
     }
     static constexpr Tick MAX_TICK = (std::numeric_limits<Tick>::max)();
     static Tick _add(Tick now, Tick step) { return now + std::min(step, MAX_TICK - now); }

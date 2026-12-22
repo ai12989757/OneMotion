@@ -322,6 +322,36 @@ void _test_tween()
     CHECK(invalidPath && near(tween.sample(15000), 10.0));
     tween.transitionTo(0, linear, 15000);
     CHECK(near(tween.sample(15500), 5.0));
+    Tween<double>::Path segments{{{.25, 4, Interpolation::Step}, {.5, 6, Interpolation::EaseInQuad}}};
+    tween.play(0, 10, Timing{1, Interpolation::Linear}, 16000, InterruptDecision::Replace, 0, segments);
+    CHECK(near(tween.sample(16125), 2.0) && near(tween.sample(16375), 4.0));
+    CHECK(near(tween.sample(16500), 6.0) && near(tween.sample(16750), 7.0));
+    tween.reverse(16750);
+    CHECK(near(tween.sample(17125), 4.0) && near(tween.sample(17500), 0.0));
+    segments.reversed = true;
+    tween.play(10, 0, Timing{1, Interpolation::Linear}, 18000, InterruptDecision::Replace, 0, segments);
+    CHECK(near(tween.sample(18250), 7.0) && near(tween.sample(18625), 4.0));
+    segments.via[0].outgoing = Easing{-1, 0, 1, 1};
+    bool invalidCurve = false;
+    try { tween.transitionTo(1, linear, 18625, InterruptDecision::Replace, segments); }
+    catch (const std::invalid_argument&) { invalidCurve = true; }
+    CHECK(invalidCurve && near(tween.sample(19000), 0.0));
+    Tween<double>::Path enter{{}, false, true}, leave{{}, false, false};
+    tween.play(14, 0, curved, 20000, InterruptDecision::Reverse, 0, enter);
+    auto intermediate = tween.sample(20200);
+    tween.play(0, -10, linear, 20300, InterruptDecision::Reverse, 0, leave);
+    CHECK(near(tween.sample(20400), intermediate));
+    tween.play(14, 0, curved, 20400, InterruptDecision::Reverse, 0, enter);
+    CHECK(near(tween.sample(21200), 0.0) && !tween.running());
+    tween.play(0, -10, curved, 22000, InterruptDecision::Reverse, 0, leave);
+    CHECK(near(tween.sample(23000), -10.0));
+    Tween<double>::Path burst{{{1. / 800, 1}, {4. / 800, 0}}};
+    tween.play(0, 0, {.8, Interpolation::Step}, 24000, InterruptDecision::Replace, 0, burst);
+    CHECK(near(tween.sample(24000), 0.0) && tween.nextWakeMs() == 24001);
+    CHECK(near(tween.sample(24001), 1.0) && tween.nextWakeMs() == 24004);
+    CHECK(near(tween.sample(24004), 0.0));
+    tween.reverse(24004);
+    CHECK(near(tween.sample(24005), 1.0));
     Tween<std::array<float, 4>> color;
     color.transitionTo({1, 0, 0.5f, 1}, linear, 0);
     CHECK(near(color.sample(500)[2], 0.25f));
