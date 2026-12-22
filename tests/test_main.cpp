@@ -295,6 +295,33 @@ void _test_tween()
     CHECK(near(tween.sample(10400), 1.0));
     CHECK(Easing(Interpolation::Spring).sample(0.3) > 1);
     CHECK(Easing(Interpolation::CriticalDamping).sample(0.5) < 1);
+    Tween<double>::Path path{{{0.2, 2}, {0.4, 2}, {0.6, 8}}};
+    const Timing curved{1, Interpolation::EaseInQuad};
+    tween.play(0, 10, curved, 11000, InterruptDecision::Replace, 500, path);
+    CHECK(near(tween.sample(11100), 0.0));
+    tween.resume(11100);
+    CHECK(near(tween.sample(11200), 0.5));
+    CHECK(near(tween.sample(11400), 2.0));
+    CHECK(near(tween.sample(11600), 3.5));
+    tween.transitionTo(0, linear, 11600, InterruptDecision::Reverse);
+    CHECK(near(tween.sample(11800), 2.0));
+    tween.reverse(11800);
+    CHECK(near(tween.sample(12000), 3.5));
+    CHECK(near(tween.sample(12500), 10.0) && !tween.running());
+    path.reversed = true;
+    tween.transitionTo(0, curved, 13000, InterruptDecision::Reverse, path);
+    CHECK(near(tween.sample(13500), 3.5));
+    CHECK(near(tween.sample(13900), 0.5));
+    path.reversed = false;
+    tween.transitionTo(10, curved, 13900, InterruptDecision::Queue, path);
+    CHECK(near(tween.sample(14500), 3.5));
+    bool invalidPath = false;
+    path.via[0].at = path.via[1].at;
+    try { tween.transitionTo(0, linear, 14500, InterruptDecision::Replace, path); }
+    catch (const std::invalid_argument&) { invalidPath = true; }
+    CHECK(invalidPath && near(tween.sample(15000), 10.0));
+    tween.transitionTo(0, linear, 15000);
+    CHECK(near(tween.sample(15500), 5.0));
     Tween<std::array<float, 4>> color;
     color.transitionTo({1, 0, 0.5f, 1}, linear, 0);
     CHECK(near(color.sample(500)[2], 0.25f));

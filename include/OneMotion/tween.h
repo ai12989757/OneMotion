@@ -67,6 +67,14 @@ class Tween {
 public:
     using Tick = std::uint64_t;
 
+    // Interior poses use normalized time. Reversed paths still take the
+    // actual start and destination in playback order, including on retarget.
+    struct Waypoint { double at; T value; };
+    struct Path {
+        std::vector<Waypoint> via;
+        bool reversed = false;
+    };
+
     explicit Tween(T initial = {}, Interpolate interpolate = {})
         : _interpolate(std::move(interpolate)), _from(initial), _to(initial), _current(initial), _baseline(initial) {}
 
@@ -86,6 +94,7 @@ public:
         _next = _readyBy = 0;
         _backward = false;
         _queue.clear();
+        _path = {};
         _from = _to = _current;
     }
 
@@ -98,22 +107,28 @@ public:
     }
 
     void transitionTo(T to, Timing timing, Tick now,
-                      InterruptDecision policy = InterruptDecision::ContinueFromCurrent)
+                      InterruptDecision policy = InterruptDecision::ContinueFromCurrent, Path path = {})
     {
-        play(_current, std::move(to), timing, now, policy);
+        play(_current, std::move(to), timing, now, policy, 0, std::move(path));
     }
 
     // Replace uses the supplied start pose. Continue samples at request time,
     // even between frames. Reverse retraces the active curve when possible.
     void play(T from, T to, Timing timing, Tick now,
-              InterruptDecision policy = InterruptDecision::Replace, Tick readyTimeout = 0)
+              InterruptDecision policy = InterruptDecision::Replace, Tick readyTimeout = 0, Path path = {})
     {
         if (!timing.valid() || timing.durationSeconds * 1000 >= static_cast<double>(MAX_TICK - now))
             throw std::invalid_argument("Invalid tween timing");
+        double previous = 0;
+        for (const auto& key : path.via) {
+            if (!(key.at > previous && key.at < 1))
+                throw std::invalid_argument("Tween waypoints must be strictly increasing inside (0, 1)");
+            previous = key.at;
+        }
         if (running() && policy != InterruptDecision::Replace) {
             sample(now);
             if (policy == InterruptDecision::Queue && running()) {
-                _queue.push_back({std::move(to), timing});
+                _queue.push_back({std::move(to), timing, std::move(path)});
                 return;
             }
             if constexpr (requires { to == _from; }) {
@@ -127,7 +142,7 @@ public:
         }
         _queue.clear();
         _baseline = from;
-        _begin(std::move(from), std::move(to), timing, now);
+        _begin(std::move(from), std::move(to), timing, now, std::move(path));
         if (running() && readyTimeout) _readyBy = _next = _add(now, readyTimeout);
     }
 
@@ -163,7 +178,7 @@ public:
                 _position = _backward ? _position - elapsed : _position + elapsed;
                 _start = now;
                 const double progress = static_cast<double>(_position) / static_cast<double>(_duration);
-                _current = _interpolate(_from, _to, _curve.sample(progress));
+                _current = _sample_path(progress);
                 _next = _add(now, std::min<Tick>(16, remaining - elapsed));
                 break;
             }
@@ -173,18 +188,35 @@ public:
             if (_queue.empty()) break;
             auto queued = std::move(_queue.front());
             _queue.erase(_queue.begin());
-            _begin(_current, std::move(queued.to), queued.timing, _start + remaining);
+            _begin(_current, std::move(queued.to), queued.timing, _start + remaining, std::move(queued.path));
         }
         return _current;
     }
 
 private:
-    struct Request { T to; Timing timing; };
+    struct Request { T to; Timing timing; Path path; };
+
+    T _sample_path(double progress)
+    {
+        const auto& keys = _path.via;
+        if (keys.empty() && !_path.reversed) return _interpolate(_from, _to, _curve.sample(progress));
+        const double t = _path.reversed ? 1 - progress : progress;
+        const auto next = std::lower_bound(keys.begin(), keys.end(), t,
+            [](const Waypoint& key, double time) { return key.at < time; });
+        const auto& first = _path.reversed ? _to : _from;
+        const auto& last = _path.reversed ? _from : _to;
+        const auto& a = next == keys.begin() ? first : (next - 1)->value;
+        const auto& b = next == keys.end() ? last : next->value;
+        const double left = next == keys.begin() ? 0 : (next - 1)->at;
+        const double right = next == keys.end() ? 1 : next->at;
+        return _interpolate(a, b, _curve.sample((t - left) / (right - left)));
+    }
     static constexpr Tick MAX_TICK = (std::numeric_limits<Tick>::max)();
     static Tick _add(Tick now, Tick step) { return now + std::min(step, MAX_TICK - now); }
 
-    void _begin(T from, T to, Timing timing, Tick now)
+    void _begin(T from, T to, Timing timing, Tick now, Path path)
     {
+        _path = std::move(path);
         _from = _current = std::move(from);
         _to = std::move(to);
         _curve = timing.easing;
@@ -196,6 +228,7 @@ private:
         if (!_duration && _queue.empty()) finish();
     }
 
+    Path _path;
     Interpolate _interpolate;
     T _from, _to, _current, _baseline;
     Easing _curve{};

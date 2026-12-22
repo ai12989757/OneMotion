@@ -53,6 +53,7 @@ auto restored = player.sample(1200);
 ```
 
 - `play(from, to, timing, now)` replaces playback. Its optional final timeout holds the first pose until `resume(now)` or timeout, useful for asynchronous presentation.
+- The optional final `Tween<T>::Path` argument on `play` and `transitionTo` accepts interior poses at strictly increasing fractions between zero and one. The timing curve applies to each interval. Set `path.reversed = true` to traverse the same poses and curves backwards, supplying the endpoints in playback order. A mid-flight reversal preserves the entire path.
 - `transitionTo` samples an active tween at the event time. Reverse retraces a matching segment, falling back to continuation for a different destination. Queue preserves order and carries elapsed time across segment boundaries.
 - `nextWakeMs()` returns an absolute deadline, or zero when idle. `cancel()` freezes the sampled pose, `finish()` jumps to the final target, and `restore()` restores the start of the current request.
 - Scalars and fixed arrays interpolate directly. Use `Fields` for numeric members or supply a callable for domain-specific interpolation. `Bounded` clamps eased progress for channels that cannot overshoot.
