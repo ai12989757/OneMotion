@@ -24,7 +24,8 @@ The state-machine target does not depend on animation, mixing, UI or engine code
 - Stable transition priority and transactional rollback on transition-limit failure
 - Opaque state payloads and actions
 - Lifecycle records, snapshots and restore
-- Scalar clip sampling, looping, direction and markers
+- Scalar and typed value tracks, per-key easing, looping, direction, and markers
+- Clock-driven clip playback and interruptible pose-to-pose tweens
 - Registered transition blend policies and channel algorithms
 - Crossfade, step, replace, add, multiply and weighted-mix built-ins
 - Blend profiles, layers and registered interrupt policies
@@ -32,6 +33,35 @@ The state-machine target does not depend on animation, mixing, UI or engine code
 - Optional OneAnimData scalar-curve adapter
 
 See [the architecture and development document](Docs/OneMotion架构与开发文档.md) for boundaries, UE comparison, roadmap and migration guidance.
+
+## Pose transitions
+
+Link `OneMotion::Animation` and include `OneMotion/tween.h`. Supply monotonic
+millisecond timestamps from the host. Timing durations are in seconds.
+
+```cpp
+struct Pose {
+    float x, opacity;
+    bool operator==(const Pose&) const = default;
+};
+using Blend = OneMotion::Fields<&Pose::x, &Pose::opacity>;
+OneMotion::Tween<Pose, OneMotion::Bounded<Blend>> player({0, 0});
+player.transitionTo({80, 1}, {0.2, OneMotion::Interpolation::EaseOutCubic}, 1000);
+auto midway = player.sample(1100);
+player.transitionTo({0, 0}, {0.2}, 1100, OneMotion::InterruptDecision::Reverse);
+auto restored = player.sample(1200);
+```
+
+- `play(from, to, timing, now)` replaces playback. Its optional final timeout holds the first pose until `resume(now)` or timeout, useful for asynchronous presentation.
+- `transitionTo` samples an active tween at the event time. Reverse retraces a matching segment, falling back to continuation for a different destination. Queue preserves order and carries elapsed time across segment boundaries.
+- `nextWakeMs()` returns an absolute deadline, or zero when idle. `cancel()` freezes the sampled pose, `finish()` jumps to the final target, and `restore()` restores the start of the current request.
+- Scalars and fixed arrays interpolate directly. Use `Fields` for numeric members or supply a callable for domain-specific interpolation. `Bounded` clamps eased progress for channels that cannot overshoot.
+- `ClipPlayer::prepare` can seed a replacement clip at interruption time. A failed preparation leaves the old player intact. Pass the compiled node to `play`, then call `sample` when due.
+- `ValueTrack` accepts a typed POD interpolator via `valueInterpolator<T>`. The host owns the type ID and representation. Register a matching channel algorithm for mixing.
+
+Markers use the interval `(previous, now]` in playback order. Wraps visit the end and next start, while alternate turns fire once. Sampling defaults to 4096 marker events per call. Adjust `MotionSampleContext::markerLimit` and check `markersTruncated` for large seeks.
+
+For built-in blends, `timeScale` multiplies elapsed time per channel. Zero holds until the nominal end. A transition completes when all participating channels finish. Partial contributions without a base use the algorithm's neutral value. Scalar replacement and addition use zero, multiplication uses one. Supply a base or a neutral for custom channels. Zero-weight contributions have no effect.
 
 ## Build
 

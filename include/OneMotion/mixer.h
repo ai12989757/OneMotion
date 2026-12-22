@@ -26,6 +26,8 @@ struct ChannelAlgorithm {
     bool threadSafe = true;
     std::function<std::optional<Value>(const Value& current, const Value& incoming,
                                       double weight, std::vector<Diagnostic>&)> apply;
+    // Reference for a partial contribution without a base or source channel.
+    Value neutral;
 };
 
 class ChannelAlgorithmRegistry {
@@ -79,6 +81,8 @@ struct TransitionBlendContext {
     std::uint64_t generation = 0;
     const BlendProfile* profile = nullptr;
     const ParameterSnapshot* parameters = nullptr;
+    Easing easing{};
+    bool reversed = false;
 };
 
 struct TransitionBlendResult {
@@ -100,8 +104,6 @@ struct BlendPolicy {
 };
 
 using BlendPolicyRegistry = Registry<BlendPolicyId, BlendPolicy>;
-
-enum class InterruptDecision : std::uint8_t { Replace, ContinueFromCurrent, Reverse, Queue };
 
 struct InterruptContext {
     TransitionId activeTransition;
@@ -128,6 +130,7 @@ struct TransitionSpec {
     ProfileId profile;
     ByteBuffer blendConfig;
     ByteBuffer interruptConfig;
+    Easing easing{};
 };
 
 struct MixResult {

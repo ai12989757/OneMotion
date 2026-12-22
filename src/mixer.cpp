@@ -88,6 +88,7 @@ ChannelAlgorithmRegistry makeBuiltinChannelAlgorithms()
          {Builtin::Replace, Builtin::Add, Builtin::Multiply, Builtin::WeightedMix}) {
         ChannelAlgorithm algorithm;
         algorithm.valueType = Builtin::ScalarValue;
+        algorithm.neutral = scalarValue(id == Builtin::Multiply ? 1.0 : 0.0);
         algorithm.apply = [id](const Value& current, const Value& incoming, double weight,
                                std::vector<Diagnostic>& diagnostics) {
             return scalarApply(current, incoming, weight, id, diagnostics);
@@ -142,16 +143,8 @@ MixResult Mixer::resolve(const SampleBuffer& base,
                                           "contribution is invalid", contribution.channel.value()});
             continue;
         }
+        if (contribution.weight == 0) continue;
         const ChannelKey key{contribution.target, contribution.channel};
-        auto found = values.find(key);
-        if (found == values.end()) {
-            values.emplace(key, contribution.value);
-            metadata[key] = {contribution.target, contribution.channel, contribution.value,
-                             contribution.algorithm, contribution.channelPriority,
-                             contribution.order};
-            continue;
-        }
-
         ChannelAlgorithmId algorithmId = contribution.algorithm;
         if (!algorithmId) algorithmId = _algorithms->defaultFor(contribution.value.type());
         const ChannelAlgorithm* algorithm = _algorithms->find(algorithmId);
@@ -166,6 +159,21 @@ MixResult Mixer::resolve(const SampleBuffer& base,
                 "mixer.algorithm_type", "channel algorithm does not support the value type",
                 algorithmId.value()});
             continue;
+        }
+        auto found = values.find(key);
+        if (found == values.end()) {
+            metadata[key] = {contribution.target, contribution.channel, contribution.value,
+                             algorithmId, contribution.channelPriority, contribution.order};
+            if (contribution.weight == 1.0) {
+                values.emplace(key, contribution.value);
+                continue;
+            }
+            if (algorithm->neutral.empty()) {
+                result.diagnostics.push_back({DiagnosticSeverity::Error, "mixer.missing_reference",
+                    "partial contribution requires a base or algorithm neutral", contribution.channel.value()});
+                continue;
+            }
+            found = values.emplace(key, algorithm->neutral).first;
         }
         const auto mixed = algorithm->apply(found->second, contribution.value,
                                             contribution.weight, result.diagnostics);
@@ -207,7 +215,10 @@ BlendPolicyRegistry makeBuiltinBlendPolicies()
         const double ratio = context.durationSeconds <= 0.0
             ? 1.0
             : std::clamp(context.elapsedSeconds / context.durationSeconds, 0.0, 1.0);
-        return TransitionBlendResult{1.0 - ratio, ratio, {}, false, ratio >= 1.0};
+        const double eased = context.reversed ? 1 - context.easing.sample(1 - ratio)
+                                              : context.easing.sample(ratio);
+        const double weight = std::clamp(eased, 0.0, 1.0);
+        return TransitionBlendResult{1.0 - weight, weight, {}, false, ratio >= 1.0};
     };
     result.add(Builtin::CrossFadeBlend, std::move(crossFade));
     return result;
@@ -244,7 +255,13 @@ std::vector<Contribution> makeTransitionContributions(
         return result;
     }
     TransitionBlendContext adjusted = context;
+    if (!Timing{spec.durationSeconds, spec.easing}.valid() || !std::isfinite(context.elapsedSeconds)) {
+        diagnostics.push_back({DiagnosticSeverity::Error, "blend.invalid_timing",
+            "invalid transition timing", context.transition.value()});
+        return {};
+    }
     adjusted.durationSeconds = spec.durationSeconds;
+    adjusted.easing = spec.easing;
     const TransitionBlendResult evaluated =
         policy->evaluate(adjusted, spec.blendConfig, diagnostics);
     if (hasError(diagnostics)) return result;
@@ -257,20 +274,46 @@ std::vector<Contribution> makeTransitionContributions(
         return result;
     }
 
-    const auto append = [&](const SampleBuffer* samples, double weight, std::uint64_t orderOffset) {
+    // Seed paired replacement channels with the full source. Applying both
+    // weights against a neutral would attenuate the source twice.
+    const bool timed = spec.blendPolicy == Builtin::CrossFadeBlend || spec.blendPolicy == Builtin::StepBlend;
+    bool allComplete = true;
+    bool any = false;
+    const auto append = [&](const SampleBuffer* samples, bool target) {
         if (!samples) return;
         for (const Sample& sample : *samples) {
             const BlendProfileRule rule = matchingRule(context.profile, sample);
-            const double finalWeight = weight * rule.weightScale;
-            const ChannelAlgorithmId algorithm =
-                rule.algorithmOverride.value_or(sample.algorithm);
-            result.push_back({sample.target, sample.channel, sample.value, algorithm, finalWeight,
-                              layerPriority, layerKey, sample.priority,
-                              sample.order + orderOffset});
+            if (!std::isfinite(rule.timeScale) || rule.timeScale < 0 ||
+                !std::isfinite(rule.weightScale) || rule.weightScale < 0) {
+                diagnostics.push_back({DiagnosticSeverity::Error, "blend.invalid_profile",
+                    "invalid channel time or weight scale", sample.channel.value()});
+                return;
+            }
+            auto weights = evaluated;
+            if (timed && rule.timeScale != 1) {
+                auto channel = adjusted;
+                if (rule.timeScale == 0) {
+                    channel.elapsedSeconds = context.elapsedSeconds < spec.durationSeconds ? 0 : spec.durationSeconds;
+                } else {
+                    channel.elapsedSeconds = context.elapsedSeconds * rule.timeScale;
+                }
+                weights = policy->evaluate(channel, spec.blendConfig, diagnostics);
+            }
+            any = true;
+            allComplete = allComplete && weights.complete;
+            const auto algorithm = rule.algorithmOverride.value_or(sample.algorithm);
+            double weight = target ? weights.targetWeight : weights.sourceWeight;
+            if (!target && weight > 0 && context.target && algorithm != Builtin::Add &&
+                algorithm != Builtin::Multiply && std::any_of(context.target->begin(), context.target->end(),
+                    [&](const Sample& other) { return sample.target == other.target && sample.channel == other.channel; }))
+                weight = 1;
+            result.push_back({sample.target, sample.channel, sample.value, algorithm, weight * rule.weightScale,
+                              layerPriority, layerKey, sample.priority, sample.order + (target ? 1ull << 63u : 0)});
         }
     };
-    append(context.source, evaluated.sourceWeight, 0);
-    append(context.target, evaluated.targetWeight, 1ull << 63u);
+    append(context.source, false);
+    append(context.target, true);
+    if (complete && any) *complete = allComplete;
     return result;
 }
 

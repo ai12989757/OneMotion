@@ -53,7 +53,7 @@ bool MotionController::addBinding(StateMotionBinding bindingValue)
 bool MotionController::addTransitionSpec(TransitionSpec spec)
 {
     if (_configurationFrozen || !spec.id || !spec.blendPolicy || !spec.interruptPolicy ||
-        !std::isfinite(spec.durationSeconds) || spec.durationSeconds < 0.0)
+        !Timing{spec.durationSeconds, spec.easing}.valid())
         return false;
     return _transitionSpecs.add(spec.id, std::move(spec));
 }
@@ -112,11 +112,21 @@ ControllerApplyResult MotionController::apply(const StateMachineDefinition& defi
                                       "cannot apply an uncommitted state machine step", 0});
         return result;
     }
+    if (step.transitions.empty()) return result;
+    auto previous = _regions;
+    const auto generation = _transitionGeneration;
     for (const TransitionRecord& transition : step.transitions) {
         ControllerApplyResult started = startTransition(transition, nowSeconds);
-        result.success = result.success && started.success;
+
         result.diagnostics.insert(result.diagnostics.end(), started.diagnostics.begin(),
                                   started.diagnostics.end());
+        if (!started.success) {
+            _regions.swap(previous);
+            _transitionGeneration = generation;
+            result.lifecycle.clear();
+            result.success = false;
+            break;
+        }
         result.lifecycle.insert(result.lifecycle.end(), started.lifecycle.begin(),
                                 started.lifecycle.end());
     }
@@ -137,6 +147,24 @@ ControllerApplyResult MotionController::startTransition(
                                       transition.to.value()});
         return result;
     }
+    const auto* spec = transition.transitionSpec ? _transitionSpecs.find(transition.transitionSpec) : nullptr;
+    const auto reject = [&](const char* code, const char* message) {
+        result.success = false;
+        result.diagnostics.push_back({DiagnosticSeverity::Error, code, message, transition.transitionSpec.value()});
+        return result;
+    };
+    if (transition.transitionSpec && !spec)
+        return reject("controller.missing_transition_spec", "transition spec is not registered");
+    if (spec && spec->durationSeconds > 0) {
+        const auto* blend = _blendPolicies.find(spec->blendPolicy);
+        const auto* interrupt = _interruptPolicies.find(spec->interruptPolicy);
+        if (!blend || !blend->evaluate)
+            return reject("controller.missing_blend_policy", "blend policy is not registered");
+        if (!interrupt || !interrupt->decide)
+            return reject("controller.missing_interrupt_policy", "interrupt policy is not registered");
+        if (spec->profile && !_profiles.find(spec->profile))
+            return reject("controller.missing_profile", "blend profile is not registered");
+    }
     if (foundRegion == _regions.end()) {
         _regions.push_back({transition.region, transition.to, targetBinding->node, nowSeconds,
                             targetBinding->layerPriority, targetBinding->layerKey,
@@ -145,15 +173,10 @@ ControllerApplyResult MotionController::startTransition(
     }
 
     RegionPlayback& region = *foundRegion;
-    const TransitionSpec* spec = _transitionSpecs.find(transition.transitionSpec);
-    if (!transition.transitionSpec || !spec || spec->durationSeconds <= 0.0) {
-        if (transition.transitionSpec && !spec) {
-            result.success = false;
-            result.diagnostics.push_back({DiagnosticSeverity::Error,
-                "controller.missing_transition_spec", "transition spec is not registered",
-                transition.transitionSpec.value()});
-            return result;
-        }
+    if (!spec || spec->durationSeconds <= 0.0) {
+        if (region.transition)
+            result.lifecycle.push_back({LifecyclePhase::TransitionInterrupted, region.transition->record});
+        region.queuedTransitions.clear();
         region.state = transition.to;
         region.node = targetBinding->node;
         region.nodeStartedAt = nowSeconds;
@@ -169,13 +192,6 @@ ControllerApplyResult MotionController::startTransition(
     double sourceStartedAt = region.nodeStartedAt;
     if (region.transition) {
         const InterruptPolicy* policy = _interruptPolicies.find(spec->interruptPolicy);
-        if (!policy || !policy->decide) {
-            result.success = false;
-            result.diagnostics.push_back({DiagnosticSeverity::Error,
-                "controller.missing_interrupt_policy", "interrupt policy is not registered",
-                spec->interruptPolicy.value()});
-            return result;
-        }
         const double activeDuration = region.transition->spec.durationSeconds;
         const double ratio = activeDuration <= 0.0
             ? 1.0
@@ -188,12 +204,18 @@ ControllerApplyResult MotionController::startTransition(
             region.queuedTransitions.push_back(transition);
             return result;
         }
+        region.queuedTransitions.clear();
         if (decision == InterruptDecision::Reverse &&
+            !spec->profile && !region.transition->spec.profile &&
+            spec->blendPolicy == Builtin::CrossFadeBlend &&
+            region.transition->spec.blendPolicy == spec->blendPolicy &&
+            region.transition->spec.easing == spec->easing &&
             region.transition->record.from == transition.to &&
             region.transition->record.to == transition.from) {
             const TransitionRecord interrupted = region.transition->record;
             std::swap(region.transition->source, region.transition->target);
             std::swap(region.transition->sourceStartedAt, region.transition->targetStartedAt);
+            region.transition->reversed = !region.transition->reversed;
             region.transition->record = transition;
             region.transition->spec = *spec;
             region.transition->startedAt =
@@ -207,7 +229,7 @@ ControllerApplyResult MotionController::startTransition(
             result.lifecycle.push_back({LifecyclePhase::TransitionInterrupted, interrupted});
             return result;
         }
-        if (decision == InterruptDecision::ContinueFromCurrent) {
+        if (decision == InterruptDecision::ContinueFromCurrent || decision == InterruptDecision::Reverse) {
             std::vector<MarkerEvent> markers;
             std::vector<Diagnostic> diagnostics;
             SampleBuffer current = sampleRegion(region, nowSeconds, 0.0, markers, diagnostics);
@@ -267,10 +289,11 @@ SampleBuffer MotionController::sampleRegion(const RegionPlayback& region, double
                                "blend profile is not registered", active.spec.profile.value()});
         return {};
     }
-    const TransitionBlendContext context{active.record.transition, active.record.from,
+    TransitionBlendContext context{active.record.transition, active.record.from,
         active.record.to, &source.samples, &target.samples, nullptr,
         std::max(0.0, nowSeconds - active.startedAt), active.spec.durationSeconds,
         deltaSeconds, 1.0, 0.0, active.generation, profile, nullptr};
+    context.reversed = active.reversed;
     bool complete = false;
     std::vector<Contribution> contributions = makeTransitionContributions(
         context, active.spec, _blendPolicies, region.layerPriority, region.layerKey,

@@ -5,3 +5,4 @@
 #include "OneMotion/core.h"
 #include "OneMotion/mixer.h"
 #include "OneMotion/state_machine.h"
+#include "OneMotion/tween.h"

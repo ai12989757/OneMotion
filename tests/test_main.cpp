@@ -223,6 +223,175 @@ constexpr ValueTypeId Vec2Type = makeId<ValueTypeId>("test.value.vec2");
 constexpr ChannelAlgorithmId Vec2Lerp =
     makeId<ChannelAlgorithmId>("test.channel.vec2-lerp");
 
+void _test_marker_intervals()
+{
+    Clip clip;
+    clip.durationSeconds = 1;
+    clip.iterations = 3;
+    ScalarTrack track;
+    track.target = makeId<TargetId>("target.marker");
+    track.channel = makeId<ChannelId>("channel.marker");
+    track.keys = {{0, 0}, {1, 1}};
+    clip.tracks.push_back(track);
+    clip.markers = {{0, Enter, {}}, {0.25, Press, {}}, {1, Leave, {}}};
+    const auto events = [&](double previous, double now) {
+        auto sampled = compileClip(clip).node->sample({now, previous});
+        std::vector<EventId> result;
+        for (const auto& marker : sampled.markerEvents) result.push_back(marker.event);
+        return result;
+    };
+    CHECK(events(0.9, 1.25) == std::vector<EventId>({Leave, Enter, Press}));
+    CHECK(events(1.25, 3.5) == std::vector<EventId>({Leave, Enter, Press, Leave}));
+    CHECK(events(3, 4).empty());
+    clip.direction = PlaybackDirection::Reverse;
+    CHECK(events(0.5, 1.75) == std::vector<EventId>({Press, Enter, Leave, Press}));
+    clip.direction = PlaybackDirection::Alternate;
+    CHECK(events(0, 2.25) == std::vector<EventId>({Press, Leave, Press, Enter, Press}));
+    clip.playbackRate = 2;
+    CHECK(events(0.5, 1.0) == std::vector<EventId>({Press, Enter}));
+    CHECK(events(1, 0).empty());
+    clip.iterations = 0;
+    const auto skipped = compileClip(clip).node->sample({1e100, 0, 7});
+    CHECK(skipped.markersTruncated && skipped.markerEvents.size() == 7);
+}
+
+void _test_tween()
+{
+    Tween<double> tween;
+    const Timing linear{1};
+    tween.transitionTo(10, linear, 100);
+    CHECK(near(tween.sample(350), 2.5));
+    tween.transitionTo(20, linear, 600);
+    CHECK(near(tween.value(), 5.0));
+    CHECK(near(tween.sample(1100), 12.5));
+    tween.restore();
+    CHECK(!tween.running() && near(tween.value(), 5.0));
+    tween.play(0, 8, {1, Interpolation::EaseInCubic}, 1200);
+    tween.transitionTo(0, linear, 1700, InterruptDecision::Reverse);
+    CHECK(near(tween.value(), 1.0));
+    CHECK(near(tween.sample(1950), 0.125));
+    tween.reverse(1950);
+    CHECK(near(tween.sample(2200), 1.0));
+    CHECK(near(tween.sample(2700), 8.0) && !tween.running());
+    tween.play(0, 10, linear, 3000);
+    tween.transitionTo(20, linear, 3250, InterruptDecision::Queue);
+    tween.transitionTo(30, linear, 3260, InterruptDecision::Queue);
+    CHECK(near(tween.sample(5500), 25.0));
+    tween.finish();
+    CHECK(near(tween.value(), 30.0) && !tween.running());
+    tween.transitionTo(40, {}, 6000);
+    CHECK(near(tween.value(), 40.0) && !tween.running());
+    tween.play(10, 20, linear, 7000, InterruptDecision::Replace, 500);
+    CHECK(near(tween.sample(7200), 10.0));
+    tween.resume(7200);
+    CHECK(near(tween.sample(7700), 15.0));
+    tween.cancel();
+    CHECK(near(tween.sample(9200), 15.0) && !tween.running());
+    tween.play(0, 1, linear, 9300, InterruptDecision::Replace, 100);
+    CHECK(near(tween.sample(9900), 0.5));
+    bool rejected = false;
+    try { tween.transitionTo(3, {-1}, 9950); } catch (const std::invalid_argument&) { rejected = true; }
+    CHECK(rejected && tween.running() && near(tween.target(), 1.0));
+    CHECK(near(tween.sample(10400), 1.0));
+    CHECK(Easing(Interpolation::Spring).sample(0.3) > 1);
+    CHECK(Easing(Interpolation::CriticalDamping).sample(0.5) < 1);
+    Tween<std::array<float, 4>> color;
+    color.transitionTo({1, 0, 0.5f, 1}, linear, 0);
+    CHECK(near(color.sample(500)[2], 0.25f));
+    Tween<std::array<std::uint8_t, 2>> bytes;
+    bytes.play({0, 255}, {255, 0}, {1, Interpolation::Spring}, 0);
+    CHECK(bytes.sample(300)[0] == 255 && bytes.value()[1] == 0);
+    Tween<double, Bounded<LinearInterpolation>> opacity;
+    opacity.transitionTo(1, {1, Interpolation::Spring}, 0);
+    CHECK(near(opacity.sample(300), 1.0));
+    Tween<Vec2, Fields<&Vec2::x, &Vec2::y>> point;
+    point.play({0, 1}, {10, 21}, linear, 100);
+    CHECK(near(point.sample(350).y, 6.0));
+}
+
+void _test_value_tracks()
+{
+    Clip clip;
+    clip.durationSeconds = 1;
+    ValueTrack track;
+    track.target = makeId<TargetId>("target.vector");
+    track.channel = makeId<ChannelId>("channel.position");
+    track.algorithm = Vec2Lerp;
+    track.interpolate = valueInterpolator<Vec2>(Vec2Type, Fields<&Vec2::x, &Vec2::y>{});
+    track.keys = {{0, Value::fromPod(Vec2Type, Vec2{2, 4}), Interpolation::EaseInQuad},
+                  {1, Value::fromPod(Vec2Type, Vec2{10, 20})}};
+    clip.valueTracks.push_back(track);
+    ClipPlayer player;
+    auto compiled = player.prepare(clip, 100);
+    CHECK(compiled.success());
+    player.play(compiled.node, 100);
+    CHECK(player.due(100));
+    auto first = player.sample(100);
+    CHECK(!first.complete && player.nextWakeMs() == 116);
+    compiled = player.prepare(clip, 600, true);
+    player.play(compiled.node, 600);
+    auto current = player.sample(600).samples.front().value.readPod<Vec2>(Vec2Type);
+    CHECK(current && near(current->x, 4.0) && near(current->y, 8.0));
+    CHECK(!player.sample(1598).complete && player.nextWakeMs() == 1600);
+    CHECK(player.sample(1600).complete && !player.nextWakeMs());
+    clip.playbackRate = 4;
+    clip.iterations = 2;
+    auto repeated = compileClip(clip).node;
+    CHECK(repeated->playbackSeconds() == 0.5);
+    player.play(repeated, 2000);
+    CHECK(!player.sample(2499).complete && player.nextWakeMs() == 2500);
+    CHECK(player.sample(2500).complete);
+    clip.iterations = 0;
+    CHECK(!compileClip(clip).node->playbackSeconds());
+    clip.valueTracks.front().keys.back().value = scalarValue(1);
+    CHECK(!compileClip(clip).success());
+}
+
+void _test_blend_channels()
+{
+    const auto algorithms = makeBuiltinChannelAlgorithms();
+    const auto policies = makeBuiltinBlendPolicies();
+    const auto target = makeId<TargetId>("target.fade");
+    const auto x = makeId<ChannelId>("channel.x");
+    const auto y = makeId<ChannelId>("channel.y");
+    const Mixer mixer(algorithms);
+    CHECK(mixer.resolve({}, {{target, x, scalarValue(9), Builtin::Replace, 0}}).samples.empty());
+    const auto partial = mixer.resolve({}, {{target, x, scalarValue(8), Builtin::Replace, 0.25}});
+    CHECK(near(*asScalar(partial.samples.front().value), 2.0));
+    CHECK(!mixer.resolve({}, {{target, x, scalarValue(8), makeId<ChannelAlgorithmId>("unknown")}}).success());
+    SampleBuffer source{{target, x, scalarValue(10)}};
+    SampleBuffer dest{{target, x, scalarValue(20)}, {target, y, scalarValue(8)}};
+    TransitionSpec spec;
+    spec.durationSeconds = 1;
+    spec.easing = Interpolation::EaseInQuad;
+    BlendProfile profile;
+    BlendProfileRule slow;
+    slow.selector.channel = y;
+    slow.timeScale = 0.5;
+    profile.rules.push_back(slow);
+    TransitionBlendContext context;
+    context.source = &source;
+    context.target = &dest;
+    context.profile = &profile;
+    bool done = false;
+    const auto blend = [&](double time) {
+        context.elapsedSeconds = time;
+        std::vector<Diagnostic> diagnostics;
+        auto result = mixer.resolve({}, makeTransitionContributions(context, spec, policies, 0, 0, diagnostics, &done));
+        CHECK(result.success() && diagnostics.empty());
+        return result.samples;
+    };
+    CHECK(blend(0).size() == 1);
+    const auto samples = blend(0.5);
+    CHECK(samples.size() == 2);
+    for (const auto& sample : samples)
+        CHECK(near(*asScalar(sample.value), sample.channel == x ? 12.5 : 0.5));
+    blend(1.0);
+    CHECK(!done);
+    blend(2.0);
+    CHECK(done);
+}
+
 void testMixerExtension()
 {
     ChannelAlgorithmRegistry algorithms = makeBuiltinChannelAlgorithms();
@@ -348,6 +517,12 @@ void testController()
     CHECK(step.committed && step.changed);
     CHECK(controller.apply(*compiled.definition, step, 0.0).success);
 
+    StateMachineStepResult invalid;
+    invalid.committed = true;
+    invalid.transitions = {{{}, MainRegion, Hover, Pressed, {}, {}},
+                           {{}, MainRegion, Pressed, makeId<StateId>("missing"), {}, {}}};
+    const auto failed = controller.apply(*compiled.definition, invalid, 0.4);
+    CHECK(!failed.success && failed.lifecycle.empty());
     ControllerSampleResult middle = controller.sample(0.5, 0.5);
     CHECK(middle.success());
     CHECK(middle.samples.size() == 1);
@@ -374,7 +549,7 @@ void testController()
     CHECK(completed.lifecycle.back().phase == LifecyclePhase::StateFullyBlended);
 }
 
-void testControllerReverse()
+void testControllerReverse(Interpolation interpolation)
 {
     ConditionRegistry conditions = makeConditions();
     StateMachineCompileResult compiled = compileStateMachine(makeStateDocument(), conditions);
@@ -390,10 +565,14 @@ void testControllerReverse()
     MotionController controller(blends, interrupts, algorithms);
     CHECK(controller.addBinding({MainRegion, Idle, makeConstantClip(0.0), 0, 10}));
     CHECK(controller.addBinding({MainRegion, Hover, makeConstantClip(10.0), 0, 10}));
-    CHECK(controller.addTransitionSpec({FadeSpec, Builtin::CrossFadeBlend,
-                                        Builtin::InterruptReplace, 1.0}));
-    CHECK(controller.addTransitionSpec({ReverseSpec, Builtin::CrossFadeBlend,
-                                        Builtin::InterruptReverse, 1.0}));
+    TransitionSpec spec;
+    spec.id = FadeSpec;
+    spec.durationSeconds = 1;
+    spec.easing = interpolation;
+    CHECK(controller.addTransitionSpec(spec));
+    spec.id = ReverseSpec;
+    spec.interruptPolicy = Builtin::InterruptReverse;
+    CHECK(controller.addTransitionSpec(spec));
     controller.freezeConfiguration();
     CHECK(controller.initialize(*compiled.definition, machine, 0.0).success);
 
@@ -406,7 +585,8 @@ void testControllerReverse()
     CHECK(controller.apply(*compiled.definition, entering, 0.0).success);
     ControllerSampleResult quarter = controller.sample(0.25, 0.25);
     CHECK(quarter.success());
-    CHECK(near(*asScalar(quarter.samples.front().value), 2.5));
+    const double expected = interpolation == Interpolation::Linear ? 2.5 : 0.625;
+    CHECK(near(*asScalar(quarter.samples.front().value), expected));
 
     const Event leave{Leave, {}};
     StateMachineStepResult leaving =
@@ -416,8 +596,10 @@ void testControllerReverse()
     CHECK(reversed.lifecycle.size() == 1);
     ControllerSampleResult continuous = controller.sample(0.25, 0.0);
     CHECK(continuous.success());
-    CHECK(near(*asScalar(continuous.samples.front().value), 2.5));
-    ControllerSampleResult returned = controller.sample(0.5, 0.25);
+    CHECK(near(*asScalar(continuous.samples.front().value), expected));
+    ControllerSampleResult halfway = controller.sample(0.375, 0.125);
+    CHECK(halfway.success() && near(*asScalar(halfway.samples.front().value), interpolation == Interpolation::Linear ? 1.25 : 0.15625));
+    ControllerSampleResult returned = controller.sample(0.5, 0.125);
     CHECK(returned.success());
     CHECK(near(*asScalar(returned.samples.front().value), 0.0));
 }
@@ -430,11 +612,23 @@ int main()
     testStateMachine();
     testStateMachineRollback();
     testAnimation();
+    const Transition easeOut{0, 1, 0.2, Interpolation::EaseOutCubic};
+    CHECK(near(easeOut.sample(0.1), 0.875));
+    CHECK(near(easeOut.sample(0.3), 1.0));
+    CHECK(near(Easing(0, 0, 1, 1).sample(0.3), 0.3));
+    CHECK(near(Easing(Interpolation::EaseInOut).sample(0.5), 0.5));
+    CHECK(!Easing(-1, 0, 1, 0).valid());
+    CHECK(near(Transition{}.sample(0), 1.0));
+    _test_marker_intervals();
+    _test_tween();
+    _test_value_tracks();
+    _test_blend_channels();
     testMixerExtension();
     testMotionNodeRegistry();
     testBlendPolicyExtension();
     testController();
-    testControllerReverse();
+    testControllerReverse(Interpolation::Linear);
+    testControllerReverse(Interpolation::EaseInQuad);
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";

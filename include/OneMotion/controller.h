@@ -64,6 +64,7 @@ private:
         double startedAt = 0.0;
         double previousSampleAt = 0.0;
         std::uint64_t generation = 0;
+        bool reversed = false;
     };
 
     struct RegionPlayback {
