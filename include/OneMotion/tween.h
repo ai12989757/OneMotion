@@ -193,9 +193,8 @@ public:
             if (elapsed < remaining) {
                 _position = _backward ? _position - elapsed : _position + elapsed;
                 _start = now;
-                const double progress = static_cast<double>(_position) / static_cast<double>(_duration);
                 Tick delay = std::min<Tick>(16, remaining - elapsed);
-                _current = _sample_path(progress, delay);
+                _current = _sample_path(delay);
                 _next = _add(now, delay);
                 break;
             }
@@ -213,11 +212,13 @@ public:
 private:
     struct Request { T to; Timing timing; Path path; };
 
-    T _sample_path(double progress, Tick& delay)
+    T _sample_path(Tick& delay)
     {
         const auto& keys = _path.via;
-        if (keys.empty() && !_path.reversed) return _interpolate(_from, _to, _curve.sample(progress));
-        const double t = _path.reversed ? 1 - progress : progress;
+        const double duration = static_cast<double>(_duration);
+        const double position = static_cast<double>(_path.reversed ? _duration - _position : _position);
+        const double t = position / duration;
+        if (keys.empty() && !_path.reversed) return _interpolate(_from, _to, _curve.sample(t));
         const auto next = std::lower_bound(keys.begin(), keys.end(), t,
             [](const Waypoint& key, double time) { return key.at < time; });
         // Short poses must be observable even between two regular frames.
@@ -229,7 +230,10 @@ private:
                 delay = 1;
             } else if (decreasing ? boundary != keys.begin() : boundary != keys.end()) {
                 const double key = decreasing ? (boundary - 1)->at : boundary->at;
-                const double ticks = std::abs(key - t) * static_cast<double>(_duration);
+                // Compare absolute ticks so an integral step never rounds up by one after subtraction.
+                const double frame = key * duration;
+                const double nearest = std::round(frame);
+                const double ticks = std::abs((nearest / duration == key ? nearest : frame) - position);
                 if (ticks < delay) delay = std::max<Tick>(1, static_cast<Tick>(std::ceil(ticks)));
             }
         }
