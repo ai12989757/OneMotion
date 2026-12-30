@@ -9,6 +9,7 @@ It deliberately does not know whether an event came from a mouse, keyboard, time
 - `OneMotion::Core` — stable IDs, parameters, values, diagnostics and registry primitives.
 - `OneMotion::StateMachine` — deterministic event/parameter-driven state decisions.
 - `OneMotion::Animation` — clips, scalar tracks, markers and extensible motion nodes.
+  `StepPlayer<T, Count>` repeats equally spaced values on a monotonic millisecond clock. Call `play(values, stepMs, now)` to start or replace a sequence and `sample(now)` to read it. The next wake is the absolute time of the next step, even after skipped frames. `reset(value)` cancels playback. A zero wake means the player is idle or the next boundary exceeds the clock range.
 - `OneMotion::Mixer` — transition policies, channel algorithms, profiles and layered contributions.
 - `OneMotion::Controller` — connects state transitions to motion playback.
 - `OneMotion::AnimDataAdapter` — optional adapter for [OneAnimData](https://github.com/ai12989757/OneAnimData).
